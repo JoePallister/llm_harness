@@ -1,6 +1,5 @@
 from pathlib import Path
 
-PROJECT_ROOT = (Path(__file__).resolve().parent / "workspace").resolve()
 
 IGNORED_DIRS = {
     ".git",
@@ -43,201 +42,227 @@ SOURCE_EXTENSIONS = {
 }
 
 
-def safe_path(relative_path):
-    """Resolve a path and ensure it stays inside the workspace."""
+def create_toolset(workspace_root):
+    """
+    Create a set of tools scoped to one task workspace.
 
-    if not isinstance(relative_path, str) or not relative_path:
-        raise ValueError("A non-empty relative path is required")
+    Each invocation gets its own workspace root. No global
+    workspace state is modified.
+    """
 
-    requested = Path(relative_path)
+    project_root = Path(workspace_root).resolve()
 
-    if requested.is_absolute():
-        raise ValueError("Absolute paths are not allowed")
+    if not project_root.is_dir():
+        raise ValueError(f"Workspace directory does not exist: {project_root}")
 
-    resolved = (PROJECT_ROOT / requested).resolve()
+    def safe_path(relative_path):
+        """Resolve a path and ensure it stays inside the workspace."""
 
-    try:
-        resolved.relative_to(PROJECT_ROOT)
-    except ValueError:
-        raise ValueError("Path is outside the project workspace")
+        if not isinstance(relative_path, str) or not relative_path:
+            raise ValueError("A non-empty relative path is required")
 
-    if any(part.lower() in SENSITIVE_NAMES for part in resolved.parts):
-        raise ValueError("Access to this filename is not permitted")
+        requested = Path(relative_path)
 
-    return resolved
+        if requested.is_absolute():
+            raise ValueError("Absolute paths are not allowed")
 
-
-def list_project_files():
-    """List files in the project workspace."""
-
-    files = []
-
-    for path in PROJECT_ROOT.rglob("*"):
-        relative = path.relative_to(PROJECT_ROOT)
-
-        if any(part in IGNORED_DIRS for part in relative.parts):
-            continue
-
-        if any(part.lower() in SENSITIVE_NAMES for part in relative.parts):
-            continue
-
-        if not path.is_file():
-            continue
+        resolved = (project_root / requested).resolve()
 
         try:
-            safe_path(str(relative))
-            files.append(str(relative))
+            relative = resolved.relative_to(project_root)
         except ValueError:
-            continue
-
-    return {"files": files[:200], "total": len(files), "truncated": len(files) > 200}
-
-
-def read_file(path):
-    """Read a text file from the workspace."""
-
-    file_path = safe_path(path)
-
-    if not file_path.is_file():
-        raise ValueError("File does not exist")
-
-    if file_path.stat().st_size > 200_000:
-        raise ValueError("File is too large to read")
-
-    return {"path": path, "content": file_path.read_text(encoding="utf-8")}
-
-
-def search_code(query):
-    """Search source files for a text string."""
-
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError("A non-empty search query is required")
-
-    if len(query) > 200:
-        raise ValueError("Search query is too long")
-
-    results = []
-
-    for path in PROJECT_ROOT.rglob("*"):
-        relative = path.relative_to(PROJECT_ROOT)
-
-        if any(part in IGNORED_DIRS for part in relative.parts):
-            continue
+            raise ValueError("Path is outside the project workspace")
 
         if any(part.lower() in SENSITIVE_NAMES for part in relative.parts):
-            continue
+            raise ValueError("Access to this filename is not permitted")
 
-        if not path.is_file() or path.suffix.lower() not in SOURCE_EXTENSIONS:
-            continue
+        return resolved
 
-        try:
-            safe_path(str(relative))
+    def list_project_files():
+        """List files in the task workspace."""
 
-            if path.stat().st_size > 1_000_000:
+        files = []
+
+        for path in project_root.rglob("*"):
+            relative = path.relative_to(project_root)
+
+            if any(part in IGNORED_DIRS for part in relative.parts):
                 continue
 
-            lines = path.read_text(encoding="utf-8").splitlines()
+            if any(part.lower() in SENSITIVE_NAMES for part in relative.parts):
+                continue
 
-            for line_number, line in enumerate(lines, start=1):
-                if query.lower() in line.lower():
-                    results.append(
-                        {
-                            "file": str(relative),
-                            "line": line_number,
-                            "text": line.strip()[:300],
-                        }
-                    )
+            if not path.is_file():
+                continue
 
-                    if len(results) >= 50:
-                        return results
+            try:
+                safe_path(str(relative))
+                files.append(str(relative))
+            except ValueError:
+                continue
 
-        except (ValueError, UnicodeDecodeError, OSError):
-            continue
+        return {
+            "files": files[:200],
+            "total": len(files),
+            "truncated": len(files) > 200,
+        }
 
-    return results
+    def read_file(path):
+        """Read a text file from the task workspace."""
 
+        file_path = safe_path(path)
 
-def get_file_info(path):
-    """Return basic information about a project file."""
+        if not file_path.is_file():
+            raise ValueError("File does not exist")
 
-    file_path = safe_path(path)
+        if file_path.stat().st_size > 200_000:
+            raise ValueError("File is too large to read")
 
-    if not file_path.is_file():
-        raise ValueError("File does not exist")
+        return {
+            "path": path,
+            "content": file_path.read_text(encoding="utf-8"),
+        }
 
-    stat = file_path.stat()
+    def search_code(query):
+        """Search source files for a text string."""
 
-    return {
-        "path": path,
-        "size_bytes": stat.st_size,
-        "extension": file_path.suffix,
-        "modified": stat.st_mtime,
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("A non-empty search query is required")
+
+        if len(query) > 200:
+            raise ValueError("Search query is too long")
+
+        results = []
+
+        for path in project_root.rglob("*"):
+            relative = path.relative_to(project_root)
+
+            if any(part in IGNORED_DIRS for part in relative.parts):
+                continue
+
+            if any(part.lower() in SENSITIVE_NAMES for part in relative.parts):
+                continue
+
+            if not path.is_file():
+                continue
+
+            if path.suffix.lower() not in SOURCE_EXTENSIONS:
+                continue
+
+            try:
+                file_path = safe_path(str(relative))
+
+                if file_path.stat().st_size > 1_000_000:
+                    continue
+
+                lines = file_path.read_text(encoding="utf-8").splitlines()
+
+                for line_number, line in enumerate(lines, start=1):
+                    if query.lower() in line.lower():
+                        results.append(
+                            {
+                                "file": str(relative),
+                                "line": line_number,
+                                "text": line.strip()[:300],
+                            }
+                        )
+
+                        if len(results) >= 50:
+                            return results
+
+            except (ValueError, UnicodeDecodeError, OSError):
+                continue
+
+        return results
+
+    def get_file_info(path):
+        """Return basic information about a project file."""
+
+        file_path = safe_path(path)
+
+        if not file_path.is_file():
+            raise ValueError("File does not exist")
+
+        stat = file_path.stat()
+
+        return {
+            "path": path,
+            "size_bytes": stat.st_size,
+            "extension": file_path.suffix,
+            "modified": stat.st_mtime,
+        }
+
+    available_functions = {
+        "list_project_files": list_project_files,
+        "read_file": read_file,
+        "search_code": search_code,
+        "get_file_info": get_file_info,
     }
 
-
-AVAILABLE_FUNCTIONS = {
-    "list_project_files": list_project_files,
-    "read_file": read_file,
-    "search_code": search_code,
-    "get_file_info": get_file_info,
-}
-
-
-TOOL_DEFINITIONS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "list_project_files",
-            "description": "List files in the project workspace.",
-            "parameters": {"type": "object", "properties": {}, "required": []},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": "Read the contents of a project file.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Relative path to the file",
-                    }
+    tool_definitions = [
+        {
+            "type": "function",
+            "function": {
+                "name": "list_project_files",
+                "description": "List files in the project workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
                 },
-                "required": ["path"],
             },
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_code",
-            "description": "Search source code for a text string.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Text to search for"}
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read the contents of a project file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative path to the file",
+                        }
+                    },
+                    "required": ["path"],
                 },
-                "required": ["query"],
             },
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_file_info",
-            "description": "Get the size, extension and modification time of a file.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Relative path to the file",
-                    }
+        {
+            "type": "function",
+            "function": {
+                "name": "search_code",
+                "description": "Search source code for a text string.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Text to search for",
+                        }
+                    },
+                    "required": ["query"],
                 },
-                "required": ["path"],
             },
         },
-    },
-]
+        {
+            "type": "function",
+            "function": {
+                "name": "get_file_info",
+                "description": "Get the size, extension and modification time of a file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative path to the file",
+                        }
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+    ]
+
+    return available_functions, tool_definitions
