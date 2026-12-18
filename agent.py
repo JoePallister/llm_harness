@@ -1,8 +1,10 @@
 import json
 import requests
+import time
 
 from config import OLLAMA_URL, MODEL, MAX_ITERATIONS
 from tools import TOOL_DEFINITIONS, AVAILABLE_FUNCTIONS
+from logging_utils import log_event
 
 
 def call_model(messages):
@@ -26,23 +28,52 @@ def call_model(messages):
 
 def execute_tool(tool_call):
 
-    name = tool_call["function"]["name"]
-    arguments = tool_call["function"]["arguments"]
+    function_data = tool_call.get("function", {})
+    name = function_data.get("name")
+    arguments = function_data.get("arguments", {})
+
+    started = time.monotonic()
 
     print(f"\n[TOOL REQUEST] {name}")
     print(f"[ARGUMENTS] {arguments}")
 
-    function = AVAILABLE_FUNCTIONS.get(name)
-
-    if function is None:
-        return f"Error: Unknown tool '{name}'"
-
     try:
+        function = AVAILABLE_FUNCTIONS.get(name)
+
+        if function is None:
+            raise ValueError(f"Unknown tool: {name}")
+
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be a JSON object")
+
         result = function(**arguments)
+
+        log_event(
+            "tool_execution",
+            tool=name,
+            arguments=arguments,
+            status="success",
+            duration_ms=round((time.monotonic() - started) * 1000),
+            result_size=len(json.dumps(result)),
+        )
+
+        print("[TOOL SUCCESS]")
+
         return json.dumps(result)
 
     except Exception as error:
-        return f"Tool execution failed: {error}"
+        log_event(
+            "tool_execution",
+            tool=name,
+            arguments=arguments,
+            status="error",
+            error=str(error),
+            duration_ms=round((time.monotonic() - started) * 1000),
+        )
+
+        print(f"[TOOL ERROR] {error}")
+
+        return json.dumps({"error": str(error)})
 
 
 def run_agent(task):
