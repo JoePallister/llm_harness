@@ -1,0 +1,1 @@
+Run agent.py to start. In call_model we pass in the tools defined in TOOL_DEFINITIONS (tools.py). The model then knows what it can call. In tool_calls we pick up what tools the agent wants to use, WE then execute them, and the result is sent back to the agent as more context.

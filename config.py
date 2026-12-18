@@ -1,0 +1,4 @@
+OLLAMA_URL = "http://192.168.1.29:11434"
+MODEL = "qwen3:1.7b"
+
+MAX_ITERATIONS = 5
