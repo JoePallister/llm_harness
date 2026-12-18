@@ -84,8 +84,14 @@ def run_agent(task, workspace_root):
     if not workspace_root.is_dir():
         raise ValueError(f"Workspace does not exist: {workspace_root}")
 
-    # Create tools scoped to this task's workspace.
     available_functions, tool_definitions = create_toolset(workspace_root)
+
+    # Simple task classification for our current development stage.
+    requires_tests = any(word in task.lower() for word in ["test", "tests", "pytest"])
+
+    file_changed = False
+    tests_passed = False
+    test_command_executed = False
 
     log_event(
         "task_started",
@@ -100,30 +106,57 @@ def run_agent(task, workspace_root):
         {
             "role": "system",
             "content": (
-                "You are a software engineering assistant. "
-                "You can inspect the project using the tools provided. "
-                "Use tools when necessary. "
-                "Do not claim to have inspected files unless you have."
+                "You are an autonomous software engineering agent.\n"
+                "Complete the requested task by actually modifying "
+                "the project when required.\n"
+                "Inspect existing code before changing it.\n"
+                "Read back files you create or modify.\n"
+                "Run relevant tests and fix failures.\n"
+                "Never claim tests passed unless you executed them "
+                "and received a successful result.\n"
+                "Do not merely describe work you intend to do.\n"
             ),
         },
         {"role": "user", "content": task},
     ]
 
-    try:
-        for iteration in range(MAX_ITERATIONS):
-            print(f"\n[AGENT ITERATION {iteration + 1}]")
+    for iteration in range(MAX_ITERATIONS):
+        print(f"\n[AGENT ITERATION {iteration + 1}]")
 
-            assistant_message = call_model(
-                messages,
-                tool_definitions,
-            )
+        assistant_message = call_model(
+            messages,
+            tool_definitions,
+        )
 
-            messages.append(assistant_message)
+        messages.append(assistant_message)
 
-            tool_calls = assistant_message.get("tool_calls") or []
+        tool_calls = assistant_message.get("tool_calls") or []
 
-            # No more tools requested: the model has finished.
-            if not tool_calls:
+        # The model believes it has finished.
+        if not tool_calls:
+            if requires_tests and not file_changed:
+                reminder = (
+                    "You have not created or modified a test file yet. "
+                    "The task is not complete. Inspect the source code "
+                    "and create the required tests using write_file "
+                    "or edit_file."
+                )
+
+            elif requires_tests and not test_command_executed:
+                reminder = (
+                    "You have modified files, but you have not run "
+                    "pytest. The task is not complete. Use run_command "
+                    "to execute pytest."
+                )
+
+            elif requires_tests and not tests_passed:
+                reminder = (
+                    "The tests have not passed successfully. "
+                    "Investigate the failures, fix the problems, "
+                    "and run pytest again."
+                )
+
+            else:
                 final_response = assistant_message.get("content", "")
 
                 print("\n[FINAL RESPONSE]")
@@ -137,38 +170,75 @@ def run_agent(task, workspace_root):
 
                 return final_response
 
-            # Execute each requested tool.
-            for tool_call in tool_calls:
-                name = tool_call["function"]["name"]
+            print(f"\n[CONTROLLER] {reminder}")
 
-                result = execute_tool(
-                    tool_call,
-                    available_functions,
+            messages.append(
+                {
+                    "role": "user",
+                    "content": reminder,
+                }
+            )
+
+            continue
+
+        # Execute requested tools.
+        for tool_call in tool_calls:
+            function_data = tool_call.get("function", {})
+            name = function_data.get("name")
+            arguments = function_data.get("arguments", {})
+
+            result = execute_tool(
+                tool_call,
+                available_functions,
+            )
+
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_name": name,
+                    "content": result,
+                }
+            )
+
+            # Track actual successful operations.
+            try:
+                result_data = json.loads(result)
+            except (TypeError, json.JSONDecodeError):
+                result_data = {}
+
+            if name in ["write_file", "edit_file"] and result_data.get("success"):
+                file_changed = True
+
+            if name == "run_command":
+                command = arguments.get("command")
+                args = arguments.get("args", [])
+
+                is_pytest = command == "pytest" or (
+                    command == "python"
+                    and len(args) >= 2
+                    and args[:2] == ["-m", "pytest"]
                 )
 
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_name": name,
-                        "content": result,
-                    }
-                )
+                if is_pytest:
+                    test_command_executed = True
 
-        print("\n[STOPPED] Maximum iterations reached.")
+                    if result_data.get("success"):
+                        tests_passed = True
+                    else:
+                        tests_passed = False
 
-        log_event(
-            "task_stopped",
-            workspace=str(workspace_root),
-            reason="maximum_iterations",
-        )
+    print("\n[STOPPED] Maximum iterations reached.")
 
-    except Exception as error:
-        log_event(
-            "task_failed",
-            workspace=str(workspace_root),
-            error=str(error),
-        )
-        raise
+    log_event(
+        "task_stopped",
+        workspace=str(workspace_root),
+        reason="maximum_iterations",
+        file_changed=file_changed,
+        test_command_executed=test_command_executed,
+        tests_passed=tests_passed,
+    )
+
+    return "Task incomplete: maximum iterations reached."
 
 
 if __name__ == "__main__":

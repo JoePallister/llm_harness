@@ -1,5 +1,5 @@
 from pathlib import Path
-
+import subprocess
 
 IGNORED_DIRS = {
     ".git",
@@ -262,6 +262,91 @@ def create_toolset(workspace_root):
             "bytes_written": file_path.stat().st_size,
         }
 
+    def run_command(command, args=None):
+        """
+        Execute an approved development command in the task workspace.
+
+        This is a controlled local-development tool, not a security sandbox.
+        """
+
+        allowed_commands = {
+            "python": ["-m", "pytest"],
+            "pytest": [],
+            "ruff": ["check"],
+            "git": ["status", "diff", "log"],
+        }
+
+        if not isinstance(command, str) or command not in allowed_commands:
+            raise ValueError("Command is not permitted")
+
+        if args is None:
+            args = []
+
+        if not isinstance(args, list):
+            raise ValueError("Arguments must be a list")
+
+        if not all(isinstance(arg, str) for arg in args):
+            raise ValueError("Every argument must be a string")
+
+        if len(args) > 30:
+            raise ValueError("Too many command arguments")
+
+        # Restrict Git to read-only inspection commands.
+        if command == "git":
+            if not args or args[0] not in allowed_commands["git"]:
+                raise ValueError("Git command is not permitted")
+
+        # Prevent arbitrary Python execution for now.
+        if command == "python":
+            if not args or args[0] != "-m" or len(args) < 2:
+                raise ValueError("Only approved Python module execution is permitted")
+
+            if args[1] != "pytest":
+                raise ValueError("Python module is not permitted")
+
+        executable = {
+            "python": "python",
+            "pytest": "pytest",
+            "ruff": "ruff",
+            "git": "git",
+        }[command]
+
+        full_command = [executable, *args]
+
+        print(f"\n[COMMAND] {' '.join(full_command)}")
+
+        try:
+            result = subprocess.run(
+                full_command,
+                cwd=project_root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                shell=False,
+            )
+
+            return {
+                "command": full_command,
+                "returncode": result.returncode,
+                "stdout": result.stdout[-10000:],
+                "stderr": result.stderr[-10000:],
+                "success": result.returncode == 0,
+            }
+
+        except subprocess.TimeoutExpired:
+            return {
+                "command": full_command,
+                "error": "Command timed out after 60 seconds",
+                "success": False,
+            }
+
+        except FileNotFoundError:
+            return {
+                "command": full_command,
+                "error": f"Executable not found: {executable}",
+                "success": False,
+            }
+
     available_functions = {
         "list_project_files": list_project_files,
         "read_file": read_file,
@@ -269,6 +354,7 @@ def create_toolset(workspace_root):
         "get_file_info": get_file_info,
         "write_file": write_file,
         "edit_file": edit_file,
+        "run_command": run_command,
     }
 
     tool_definitions = [
@@ -384,6 +470,32 @@ def create_toolset(workspace_root):
                         },
                     },
                     "required": ["path", "old_text", "new_text"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": (
+                    "Run an approved development command in the project "
+                    "workspace. Available commands include pytest, ruff, "
+                    "and read-only git inspection."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "enum": ["python", "pytest", "ruff", "git"],
+                        },
+                        "args": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Arguments passed to the command",
+                        },
+                    },
+                    "required": ["command"],
                 },
             },
         },
