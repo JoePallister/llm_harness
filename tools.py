@@ -192,11 +192,83 @@ def create_toolset(workspace_root):
             "modified": stat.st_mtime,
         }
 
+    def write_file(path, content):
+        """Create or replace a file in the task workspace."""
+
+        if not isinstance(content, str):
+            raise ValueError("File content must be a string")
+
+        if len(content.encode("utf-8")) > 200_000:
+            raise ValueError("File content exceeds the 200 KB limit")
+
+        file_path = safe_path(path)
+
+        if file_path.exists() and file_path.is_dir():
+            raise ValueError("Cannot write to a directory")
+
+        # Create parent directories if necessary.
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Recheck after creating directories.
+        file_path = safe_path(path)
+
+        file_path.write_text(content, encoding="utf-8")
+
+        return {
+            "success": True,
+            "path": path,
+            "bytes_written": file_path.stat().st_size,
+        }
+
+    def edit_file(path, old_text, new_text):
+        """Replace an exact section of a file, provided it occurs once."""
+
+        if not isinstance(old_text, str) or not old_text:
+            raise ValueError("old_text must be a non-empty string")
+
+        if not isinstance(new_text, str):
+            raise ValueError("new_text must be a string")
+
+        file_path = safe_path(path)
+
+        if not file_path.is_file():
+            raise ValueError("File does not exist")
+
+        if file_path.stat().st_size > 200_000:
+            raise ValueError("File is too large to edit")
+
+        content = file_path.read_text(encoding="utf-8")
+
+        occurrences = content.count(old_text)
+
+        if occurrences == 0:
+            raise ValueError("The specified text was not found")
+
+        if occurrences > 1:
+            raise ValueError(
+                f"Text occurs {occurrences} times. Provide a more specific section."
+            )
+
+        updated_content = content.replace(old_text, new_text, 1)
+
+        if len(updated_content.encode("utf-8")) > 200_000:
+            raise ValueError("Updated file exceeds the 200 KB limit")
+
+        file_path.write_text(updated_content, encoding="utf-8")
+
+        return {
+            "success": True,
+            "path": path,
+            "bytes_written": file_path.stat().st_size,
+        }
+
     available_functions = {
         "list_project_files": list_project_files,
         "read_file": read_file,
         "search_code": search_code,
         "get_file_info": get_file_info,
+        "write_file": write_file,
+        "edit_file": edit_file,
     }
 
     tool_definitions = [
@@ -260,6 +332,58 @@ def create_toolset(workspace_root):
                         }
                     },
                     "required": ["path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": (
+                    "Create a new file or replace an existing file "
+                    "in the project workspace."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative path to the file",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Complete file contents",
+                        },
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": (
+                    "Replace an exact section of an existing file. "
+                    "The old text must occur exactly once."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative path to the file",
+                        },
+                        "old_text": {
+                            "type": "string",
+                            "description": "Exact existing text to replace",
+                        },
+                        "new_text": {
+                            "type": "string",
+                            "description": "Replacement text",
+                        },
+                    },
+                    "required": ["path", "old_text", "new_text"],
                 },
             },
         },
